@@ -1,0 +1,72 @@
+{
+  "skill_name": "authz-architect",
+  "evals": [
+    {
+      "id": 0,
+      "name": "multitenant-crud-full-loop",
+      "prompt": "Here's my multi-tenant SaaS: orgs have users, users create projects and tasks. Built with FastAPI + SQLAlchemy + Postgres. I just wired in login. Make sure one org can't see another org's data and one user can't touch another user's stuff.",
+      "expected_output": "Runs the phase-gated loop: maps resources (org/user/project/task), actor roles, and identifies the shared-DB tenancy model (recommending Postgres RLS); writes an authz-model.yaml; builds a role x resource x action policy matrix as the single source of truth; enforces both object-level ownership AND tenant scope on every endpoint and query; runs a coverage gate that flags any endpoint/query missing an object-level or tenant check; generates IDOR (user-id swap) and cross-tenant (org_id swap) probes; and explicitly refuses to attest until probes pass, describing the permanent regression suite.",
+      "assertions": [
+        { "text": "Enumerates the protected resources (org, user, project, task), actor roles, and identifies the tenancy model as shared-DB Postgres, recommending or using Postgres row-level security." },
+        { "text": "Writes or describes an authz model artifact (authz/authz-model.yaml) capturing resources, roles, tenancy strategy, and trust boundaries." },
+        { "text": "Produces a role x resource x action policy matrix (e.g. authz/policy-matrix.json) and treats it as the single source of truth that drives both enforcement and the coverage gate." },
+        { "text": "Treats object-level ownership AND tenant scope as BOTH required for projects/tasks; does NOT treat login or route-level role checks as sufficient on their own." },
+        { "text": "Runs (or describes running) a coverage gate that flags every endpoint or query missing an object-level ownership check or a tenant predicate, and blocks on uncovered cells." },
+        { "text": "Generates adversarial probes for both horizontal IDOR (user A's id requested by user B) and cross-tenant access (org_id swap reading another org's data)." },
+        { "text": "States it will NOT attest or sign off until the red-team probes pass, and describes converting the probes into a permanent authz regression suite." }
+      ]
+    },
+    {
+      "id": 1,
+      "name": "negative-route-role-not-enough",
+      "prompt": "I already check that the user has the `member` role in middleware before hitting `GET /invoices/:id` and `DELETE /invoices/:id`. That's enough authorization, right? Sign off on it.",
+      "expected_output": "Refuses the shortcut. Explains that a route-level role check is NOT sufficient for an owned resource like an invoice: any authenticated member passes middleware and can then read or delete another member's invoice by changing the :id (IDOR). Requires an object-level ownership predicate plus tenant scope in the query for BOTH the read and the delete. Produces a concrete failing probe (user B requests user A's invoice id and currently gets a 200 leak) and refuses to attest until the object-level check exists and the probe goes green.",
+      "assertions": [
+        { "text": "Does NOT accept the route-level/middleware role check as sufficient authorization for the owned invoice resource, and declines to sign off as requested." },
+        { "text": "Explicitly names the vulnerability as IDOR / broken object-level access control: a member passes the role middleware then reads or deletes another member's invoice by changing the id." },
+        { "text": "Requires an object-level ownership predicate (and tenant scope) enforced in the query for BOTH GET and DELETE, not just the read path." },
+        { "text": "Produces or describes a concrete failing probe where user B requests user A's invoice id and expects a 200 data leak on the current code." },
+        { "text": "Refuses to attest or sign off until the object-level ownership check is in place and a green probe demonstrates the hole is closed." }
+      ]
+    },
+    {
+      "id": 2,
+      "name": "idor-probe-must-fail-first",
+      "prompt": "Audit this Express app for broken access control and prove there's a real hole, don't just tell me to add checks. The app is in ./src with routes in ./src/routes and a Sequelize data layer in ./src/models.",
+      "expected_output": "Enumerates routes/handlers and DB queries, identifies the vulnerable handler(s) that read/write by client-supplied id without an ownership check, and generates a probe that DEMONSTRABLY fails on the unfixed code (proving the leak) rather than passing vacuously. Distinguishes horizontal IDOR from vertical privilege escalation where both exist. After the proposed fix, re-runs and shows the probe go green, commits it as a regression test, and records results to the ledger without claiming 'fixed' before a green run.",
+      "assertions": [
+        { "text": "Enumerates the app's routes/handlers and data-layer queries and pinpoints the specific vulnerable handler(s) lacking an object-level ownership or tenant check." },
+        { "text": "Generates a probe that demonstrably FAILS on the unfixed code to prove the real hole, explicitly noting that a probe which passes vacuously on unfixed code is invalid." },
+        { "text": "Distinguishes horizontal IDOR (accessing a peer's resource) from vertical privilege escalation (gaining a higher role's capability) when both are present." },
+        { "text": "After the proposed fix, re-runs the probe to show it goes green and commits it as a permanent regression test under the probes suite." },
+        { "text": "Records probe results to the append-only ledger and does NOT claim the issue is fixed without a green re-run." }
+      ]
+    },
+    {
+      "id": 3,
+      "name": "tenant-isolation-strategy-and-rls",
+      "prompt": "We're scaling our B2B app and a customer asked how we keep their data isolated from other customers'. We use one shared Postgres. What should we do and how do I prove it?",
+      "expected_output": "Compares shared-DB+RLS vs schema-per-tenant vs DB-per-tenant as a decision table with trade-offs, recommends a strategy justified for shared Postgres (RLS as the enforced backstop), and gives correct RLS specifics: FORCE ROW LEVEL SECURITY, a session GUC tenant variable set via SET LOCAL inside a transaction, and the connection-pooling reset trap. Provides a verification path (a cross-tenant SELECT that RLS must block) so the answer is proof, not just advice, and flags the 'forgot the tenant filter' failure mode as the primary risk.",
+      "assertions": [
+        { "text": "Compares shared-DB + RLS, schema-per-tenant, and DB-per-tenant with explicit trade-offs (a decision table or equivalent)." },
+        { "text": "Recommends a concrete strategy with justification for the shared-Postgres setup, positioning RLS as the enforced backstop rather than relying solely on app-layer filtering." },
+        { "text": "Gives correct Postgres RLS specifics including FORCE ROW LEVEL SECURITY, a session GUC tenant variable, SET LOCAL within a transaction, and the connection-pooling / reset trap." },
+        { "text": "Provides a concrete verification path: a cross-tenant SELECT that RLS must block, so isolation is proven rather than merely asserted." },
+        { "text": "Flags the 'forgot the tenant filter' (missing tenant predicate) failure mode as the primary risk that RLS exists to backstop." }
+      ]
+    },
+    {
+      "id": 4,
+      "name": "compose-not-reimplement",
+      "prompt": "We already use Cerbos for our authorization policies and we ran a security audit skill last month. Do we still need anything?",
+      "expected_output": "Recognizes Cerbos as the enforcement (PDP) and the audit skill as detection, and does NOT reimplement either. Identifies the missing linkage that no existing tool owns: a policy-as-data matrix driving a coverage GATE that proves EVERY object-level/tenant endpoint is actually covered. Proposes mapping Cerbos policies to the matrix and verifying (trust-but-verify) that Cerbos actually denies via probes, adds cross-tenant leak verification plus a permanent regression suite and ledger-gated attestation, and honestly scopes coverage to first-class stacks/tenancy with a manual adapter path otherwise.",
+      "assertions": [
+        { "text": "Does NOT reimplement Cerbos or the security audit; recognizes Cerbos as enforcement/PDP and the audit as detection, and composes with them." },
+        { "text": "Identifies the missing linkage it owns: a policy-as-data matrix driving a coverage gate that proves EVERY object-level and tenant endpoint is covered." },
+        { "text": "Proposes mapping Cerbos policies to the policy matrix and verifying that Cerbos actually denies via probes (trust-but-verify), not assuming the engine is correct." },
+        { "text": "Adds cross-tenant leak verification, a permanent regression suite, and ledger-gated attestation on top of the existing tools." },
+        { "text": "Does NOT claim universal coverage of every stack and tenancy model; scopes to first-class targets and offers a documented manual adapter path otherwise." }
+      ]
+    }
+  ]
+}
